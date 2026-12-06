@@ -47,19 +47,17 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         except Exception:
             pass
 
-        # Fallback for plain text (ONLY for debugging/initial setup if needed)
-        # In production, this should NEVER match.
-        if plain_password == hashed_password:
-            return True
-
         return False
     except Exception as e:
         print(f"[SECURITY ERROR] verify_password failed: {e}")
         return False
 
 def hash_password(password: str) -> str:
-    # Hash with SHA256 first to avoid bcrypt's 72-byte limit
-    # and ensure consistent behavior across different environments
+    # bcrypt stops reading at 72 bytes, so two long passwords agree in their
+    # first 72 bytes and hash identically. SHA-256 first reduces any password to
+    # 64 hex characters, which is what makes the full length count. The value
+    # that is stored is still bcrypt - the deliberately slow hash - so this step
+    # is a length adapter in front of it, not the password hash itself.
     pre_hashed = hashlib.sha256(password.encode('utf-8')).hexdigest().encode('utf-8')
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(pre_hashed, salt).decode('utf-8')
