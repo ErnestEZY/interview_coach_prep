@@ -1,15 +1,20 @@
-name: PR Notify
+name: Telegram Notify
 
-# Two messages, both aimed at the same decision: "may I approve this yet?"
-# The first says a pull request is waiting for a reviewer; the second says the
-# CI it was waiting on has finished. `synchronize` is deliberately absent from
-# the first list — a message on every push trains the reader to ignore the chat,
-# and the push is exactly what the second message already reports on.
+# Four messages, one badge each, so a glance identifies the kind:
 #
-# `workflow_run` is only honoured when this file exists on the default branch,
-# so the "CI finished" half is silent until this merges to main. The "waiting
-# for review" half works from the branch, because a `pull_request` event uses
-# the workflow definition in the head branch.
+#   🔔  REVIEW REQUEST       a pull request is waiting for a reviewer
+#   🧪  TEST PIPELINE        what every CI run actually did, job by job
+#   🚀  DEPLOYED             the merged commit is serving
+#   ⚠️  DEPLOY UNCONFIRMED   CI went green but Render never took over
+#
+# The first two answer "may I merge yet?"; the last two answer "what is live?".
+# `synchronize` is deliberately absent from the pull_request list - a message on
+# every push trains the reader to ignore the chat.
+#
+# Every `workflow_run` job is only honoured when this file exists on the default
+# branch, so those three stay silent until this merges to main. The review
+# request works from the branch, because a `pull_request` event uses the
+# workflow definition in the head branch.
 #
 # Nothing here is a gate. No job appears in any `needs:`, so a red row can
 # never block a merge; see the CI split in AGENTS.md.
@@ -30,7 +35,7 @@ concurrency:
 
 jobs:
   waiting-for-review:
-    name: PR Notify (Telegram)
+    name: Review Request (Telegram)
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -63,17 +68,24 @@ jobs:
             exit 0
           fi
 
+          # Emoji and box-drawing characters are ordinary UTF-8 text, so
+          # `parse_mode` still stays off. That keeps the guarantee that matters
+          # here: a title containing _ * [ ] or < arrives exactly as written,
+          # and no title can ever become markup.
+          #
+          # The badge tells the four kinds apart at a glance. Its rule is a fixed
+          # width: a box redrawn to fit the text reflows differently on every
+          # client width, and a rule that wraps reads as damage.
           text=$(printf '%s\n' \
-            "Pull request awaiting your review" \
+            "🔔  REVIEW REQUEST" \
+            "────────────────────" \
             "" \
-            "#${PR_NUMBER} ${PR_TITLE}" \
-            "by ${PR_AUTHOR} -> ${PR_BASE}" \
-            "+${PR_ADDITIONS} / -${PR_DELETIONS} in ${PR_FILES} file(s)" \
+            "#${PR_NUMBER}  ${PR_TITLE}" \
+            "👤  ${PR_AUTHOR} → ${PR_BASE}" \
+            "📊  +${PR_ADDITIONS} / -${PR_DELETIONS}  ·  ${PR_FILES} file(s)" \
             "" \
-            "${PR_URL}")
+            "🔗  ${PR_URL}")
 
-          # No parse_mode: a title containing _ or * would break Markdown and
-          # silently drop the message. Plain text always arrives.
           #
           # Delivery failure is a warning, never an error. `--fail-with-body`
           # exits nonzero on a 4xx/5xx, and `set -e` would turn that into a red
@@ -91,13 +103,13 @@ jobs:
             echo "::warning::Telegram did not accept the message for #${PR_NUMBER}; the pull request is unaffected."
           fi
 
-  ci-finished:
-    name: PR Notify (CI result)
+  pipeline:
+    name: Pipeline Report (Telegram)
     if: ${{ github.event_name == 'workflow_run' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # The repository is public, where this endpoint needs no token at all;
+      # The repository is public, where these endpoints need no token at all;
       # asking for the scopes keeps the workflow correct if it ever goes private.
       actions: read
       pull-requests: read
@@ -107,8 +119,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      TRIGGER: ${{ github.event.workflow_run.event }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
     steps:
-      - name: Send the CI result for every pull request in the run
+      - name: Report every job the pipeline ran
         run: |
           set -euo pipefail
 
@@ -117,47 +133,211 @@ jobs:
             exit 0
           fi
 
-          # A cancelled or skipped run decided nothing worth a message, and a
-          # push to main carries no pull request to approve.
+          # A skipped or stale run decided nothing worth a message.
           case "${CONCLUSION:-}" in
-            success|failure) ;;
+            success|failure|cancelled) ;;
             *) echo "conclusion '${CONCLUSION:-}' is not worth a message"; exit 0 ;;
           esac
 
+          # Two endpoints, because neither answers both questions: the run
+          # carries the pull requests and the timing, the jobs endpoint carries
+          # the per-suite outcomes.
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+          auth="Authorization: Bearer ${GH_TOKEN}"
+          accept="Accept: application/vnd.github+json"
+
+          run_json=$(curl --fail-with-body --silent --show-error \
+            -H "${auth}" -H "${accept}" "${api}")
+
           # The run object carries its pull requests as `pull_requests`. There
           # is no `/actions/runs/{id}/pull_requests` endpoint — it answers 404.
-          prs=$(curl --fail-with-body --silent --show-error \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
-            | python3 -c 'import json,sys; print(" ".join(str(p["number"]) for p in json.load(sys.stdin)["pull_requests"]))')
+          prs=$(printf '%s' "${run_json}" | python3 -c "
+          import json,sys
+          print(' '.join(str(p['number']) for p in (json.load(sys.stdin).get('pull_requests') or [])))
+          ")
 
-          if [ -z "${prs}" ]; then
-            echo "run ${RUN_ID} is not attached to a pull request"
+          elapsed=$(printf '%s' "${run_json}" | python3 -c "
+          import json,sys,datetime as dt
+          r=json.load(sys.stdin)
+          a=r.get('run_started_at')
+          b=r.get('updated_at')
+          if not a or not b:
+              print('unknown')
+              raise SystemExit
+          pa=dt.datetime.fromisoformat(a.replace('Z','+00:00'))
+          pb=dt.datetime.fromisoformat(b.replace('Z','+00:00'))
+          s=max(0,int((pb-pa).total_seconds()))
+          print('%dm %02ds' % (s//60, s%60))
+          ")
+
+          jobs_json=$(curl --fail-with-body --silent --show-error \
+            -H "${auth}" -H "${accept}" "${api}/jobs?per_page=100")
+
+          # One row per job, ordered by start time so the list reads in the order
+          # the pipeline ran.
+          #
+          # Python emits plain ASCII here on purpose. On a C/POSIX locale its
+          # stdout is ASCII, and printing an emoji raises UnicodeEncodeError,
+          # which under `set -e` would fail the job and lose the message. The
+          # icons are applied in bash, which passes these bytes through
+          # untouched, and the counting stays on the ASCII side of the boundary.
+          raw=$(printf '%s' "${jobs_json}" | python3 -c "
+          import json,sys
+          jobs=sorted(json.load(sys.stdin).get('jobs') or [], key=lambda j: j.get('started_at') or '')
+          print('\n'.join((j.get('conclusion') or 'pending')+'|'+j['name'] for j in jobs))
+          ")
+
+          if [ -z "${raw}" ]; then
+            echo "run ${RUN_ID} reported no jobs"
             exit 0
           fi
 
-          for pr in ${prs}; do
-            if [ "${CONCLUSION}" = "success" ]; then
-              lead="CI green on #${pr} - ready for your approval"
-            else
-              lead="CI red on #${pr} - the run needs a look"
-            fi
+          total=$(printf '%s\n' "${raw}" | wc -l | tr -d ' ')
+          passed=$(printf '%s\n' "${raw}" | grep -c '^success|' || true)
 
-            text=$(printf '%s\n' \
-              "${lead}" \
-              "" \
-              "https://github.com/${GITHUB_REPOSITORY}/pull/${pr}")
+          # The icon carries the outcome, which makes a red row findable without
+          # reading every name.
+          rows=$(printf '%s\n' "${raw}" | while IFS='|' read -r status name; do
+            case "${status}" in
+              success) icon="✅" ;;
+              failure) icon="❌" ;;
+              cancelled) icon="⛔" ;;
+              skipped) icon="⏭️" ;;
+              timed_out) icon="⏱️" ;;
+              *) icon="➖" ;;
+            esac
+            printf '%s  %s\n' "${icon}" "${name}"
+          done)
 
-            if curl --fail-with-body --silent --show-error \
-              --retry 3 --retry-delay 2 --retry-connrefused \
-              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-              --data-urlencode "text=${text}" \
-              --data-urlencode "disable_web_page_preview=true" \
-              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"
-            then
-              echo "notified: #${pr} ${CONCLUSION}"
+          # Telegram rejects anything past 4096 characters, and a wall of rows
+          # defeats the point of reading the chat at all.
+          if [ "${total}" -gt 12 ]; then
+            kept=$(printf '%s\n' "${rows}" | head -n 12)
+            rows=$(printf '%s\n%s' "${kept}" "➖  …and $(( total - 12 )) more")
+          fi
+
+          if [ -n "${prs}" ]; then
+            target="${TRIGGER} · #$(printf '%s' "${prs}" | cut -d' ' -f1)"
+          else
+            target="${TRIGGER} · ${BRANCH}"
+          fi
+
+          if [ "${CONCLUSION}" = "cancelled" ]; then
+            verdict="the run was cancelled"
+          elif [ "${passed}" = "${total}" ]; then
+            if [ -n "${prs}" ]; then
+              verdict="ready for your approval"
             else
-              echo "::warning::Telegram did not accept the message for #${pr}; the run is unaffected."
+              verdict="the branch is green"
             fi
+          else
+            if [ -n "${prs}" ]; then
+              verdict="needs a look before merging"
+            else
+              verdict="the branch is red"
+            fi
+          fi
+
+          text=$(printf '%s\n' \
+            "🧪  TEST PIPELINE" \
+            "────────────────────" \
+            "" \
+            "▸  ${target}" \
+            "▸  ${BRANCH} · ${SHA:0:7}" \
+            "▸  ${elapsed}" \
+            "" \
+            "${rows}" \
+            "" \
+            "🧭  ${passed}/${total} passed → ${verdict}" \
+            "🔗  ${RUN_URL}")
+
+          if curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-delay 2 --retry-connrefused \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${text}" \
+            --data-urlencode "disable_web_page_preview=true" \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"
+          then
+            echo "notified: pipeline ${passed}/${total} ${CONCLUSION}"
+          else
+            echo "::warning::Telegram did not accept the pipeline report; the run is unaffected."
+          fi
+
+  deployed:
+    name: Deploy Report (Telegram)
+    if: >-
+      ${{
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      SITE: https://interview-coach-prep.onrender.com
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Wait for the new commit to serve, then say so
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set - nothing to send."
+            exit 0
+          fi
+
+          # A green run only means Render was *asked* to deploy. Rather than
+          # report that guess, ask the app which commit it is running:
+          # /api/meta/deploy returns RENDER_GIT_COMMIT, which changes only
+          # when a build actually finished and took over.
+          short="${COMMIT:0:7}"
+          live=""
+          deadline=$(( SECONDS + 900 ))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            got=$(curl --silent --show-error --max-time 30 \
+                  "${SITE}/api/meta/deploy" \
+                  | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p' || true)
+            if [ "${got}" = "${short}" ]; then
+              live="yes"
+              break
+            fi
+            sleep 20
           done
+
+          if [ -n "${live}" ]; then
+            lead="🚀  DEPLOYED"
+            note="📦  ${short} → main"
+          else
+            lead="⚠️  DEPLOY UNCONFIRMED"
+            note="⏱️  ${short} not serving after 15 min"
+          fi
+
+          # The log line reports what was observed, not what was hoped for,
+          # so a green run is not mistaken for a successful deploy.
+          if [ -n "${live}" ]; then
+            outcome="${short} confirmed serving"
+          else
+            outcome="${short} unconfirmed after 15 minutes"
+          fi
+
+          text=$(printf '%s\n' \
+            "${lead}" \
+            "────────────────────" \
+            "" \
+            "${note}" \
+            "🌐  ${SITE}")
+
+          if curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-delay 2 --retry-connrefused \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${text}" \
+            --data-urlencode "disable_web_page_preview=true" \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"
+          then
+            echo "notified: ${outcome}"
+          else
+            echo "::warning::Telegram did not accept the deploy message; the deploy is unaffected."
+          fi

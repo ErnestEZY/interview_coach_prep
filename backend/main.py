@@ -228,6 +228,18 @@ async def startup():
 async def startup_id():
     return {"startup_id": getattr(app.state, "startup_id", "")}
 
+@app.get("/api/meta/deploy")
+async def deploy_info():
+    # Render injects the commit it built, so this reports what is actually
+    # serving rather than what we believe was deployed. The Telegram workflow
+    # polls it to know when a merge has gone live; locally it reports
+    # "unknown", which matches no commit and so never reads as a deploy.
+    commit = os.getenv("RENDER_GIT_COMMIT", "") or ""
+    return {
+        "commit": commit[:7] if commit else "unknown",
+        "branch": os.getenv("RENDER_GIT_BRANCH", "") or "unknown",
+    }
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
     return Response(status_code=204)
