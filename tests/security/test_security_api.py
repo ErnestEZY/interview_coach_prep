@@ -1,5 +1,7 @@
 """Security Tests — ICP Backend API"""
 import os, sys, base64, json, pytest, pytest_asyncio
+from pathlib import Path
+from uuid import uuid4
 from unittest.mock import AsyncMock
 from httpx import AsyncClient, ASGITransport
 from datetime import datetime, timezone, timedelta
@@ -116,7 +118,12 @@ class TestAdminAccess:
                           data={"username": "hacker@gmail.com",
                                 "password": "Pass123!", "invite_code": "test-invite-123"})
         assert r.status_code == 403
-        assert "icp-solution.com" in r.json()["detail"]
+        # The exact sentence, not a substring: this is the contract the client
+        # shows the user, and a substring test accepts any message containing
+        # the domain (including "no icp-solution.com allowed").
+        assert r.json()["detail"] == (
+            "Access restricted to @icp-solution.com domain accounts only."
+        )
 
     @pytest.mark.asyncio
     async def test_user_role_blocked_from_admin_login(self, ac):
@@ -194,3 +201,45 @@ class TestSensitiveDataExposure:
         assert r.status_code == 200
         assert "otp" not in r.json()
         assert "password_hash" not in r.json()
+
+
+# ── Static File Exposure ──────────────────────────────────────────────────────
+class TestCatchAllFileServing:
+    """The catch-all serves three named root files, and nothing else.
+
+    `%2F` survives routing un-normalised, so `full_path` really arrived as
+    "../.env" and `os.path.join("frontend", full_path)` resolved to the repo
+    root. That made the project's own .env — MONGO_URI, JWT_SECRET and every
+    provider key — one GET away. These tests fix the contract at "three names".
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["index.html", "manifest.json", "sw.js"])
+    async def test_listed_root_files_are_served(self, ac, name):
+        assert (await ac.get(f"/{name}")).status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path",
+        ["/.env", "/backend/main.py", "/..%2F.env", "/%2e%2e%2f.env"],
+    )
+    async def test_paths_outside_the_allowlist_are_refused(self, ac, path):
+        r = await ac.get(path)
+        assert r.status_code == 404, f"{path} answered {r.status_code}"
+
+    @pytest.mark.asyncio
+    async def test_traversal_cannot_read_a_file_outside_frontend(self, ac):
+        """Positive control: the file exists, so only the allowlist stops it.
+
+        Without this the test would pass even where no .env is present, and a
+        passing traversal test that never had a reachable file proves nothing.
+        """
+        canary = Path(ROOT) / f".traversal-canary-{uuid4().hex[:8]}"
+        canary.write_text("CANARY-CONTENTS", encoding="utf-8")
+        try:
+            r = await ac.get(f"/%2e%2e%2f{canary.name}")
+            assert r.status_code == 404, f"traversal answered {r.status_code}"
+            assert "CANARY-CONTENTS" not in r.text
+        finally:
+            canary.unlink(missing_ok=True)
+

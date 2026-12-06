@@ -258,13 +258,20 @@ async def find_jobs_page():
         return FileResponse(index_path)
     return HTMLResponse("Not Found", status_code=404)
 
+FRONTEND_DIR = "frontend"
+
+# The only files the catch-all serves. A request supplies a *name* to compare
+# against these constants, so `full_path` never reaches `os.path.join`: /../.env
+# is a miss rather than a file read. Everything else under frontend/ is served
+# by the /static mount or by one of the explicit routes above.
+ROOT_FILES = ("index.html", "manifest.json", "sw.js")
+
 # Catch-all to serve the appropriate HTML file for any unknown routes
 @app.get("/{full_path:path}", response_class=HTMLResponse)
 async def catch_all(request: Request, full_path: str):
-    file_path = os.path.join("frontend", full_path)
-
-    if os.path.isfile(file_path):
-        return FileResponse(file_path)
+    for name in ROOT_FILES:
+        if full_path == name:
+            return FileResponse(os.path.join(FRONTEND_DIR, name))
 
     # API clients must get an honest JSON 404, never the SPA shell.
     if full_path == "api" or full_path.startswith("api/"):
@@ -276,7 +283,7 @@ async def catch_all(request: Request, full_path: str):
     if full_path:
         return HTMLResponse("Not Found", status_code=404)
 
-    index_path = os.path.join("frontend", "index.html")
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         return FileResponse(index_path)
 
