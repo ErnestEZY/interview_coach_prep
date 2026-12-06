@@ -1,0 +1,99 @@
+# Keep the dependency manifests current.
+#
+# Dependabot only ever opens a pull request; it never merges. Every update
+# therefore goes through the same pipeline as a hand-written change — the
+# `Test Gate` suite and the `CodeQL` analysis — and `render.yaml` deploys with
+# `autoDeployTrigger: checksPass`, so an update that breaks a check cannot
+# reach production either.
+#
+# Minor and patch updates for one ecosystem are grouped into a single pull
+# request. Majors stay separate: they are the ones whose changelog has to be
+# read, and they are the ones worth being able to reject on their own.
+#
+# `mobile_app/` is Flutter, which `pub` covers; there is no CI job that builds
+# the Android app, so a `pub` update is verified only by the backend and web
+# suites. Review those by hand before merging.
+version: 2
+updates:
+  # The backend runtime dependencies. These matter most: they are what
+  # `pip-audit` in `build_apps.yml` reports on, and a CVE in a pinned version
+  # is only actionable if there is a newer version to move to.
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  # One dev dependency (`@tauri-apps/cli`), which drives `npm run build:desktop`
+  # and is not installed by any CI job. Monthly is plenty.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The Tauri desktop shell. `release_builds.yml` is the only job that compiles
+  # this, and it is manual, so an update arrives unbuilt — check it with
+  # `npm run build:desktop` before merging.
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The Flutter app. See the note at the top: no CI job builds it.
+  - package-ecosystem: "pub"
+    directory: "/mobile_app"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The actions used by the workflows themselves. A stale `checkout` or
+  # `setup-python` is a supply-chain question, not a version-number
+  # preference, and GitHub deprecates them on its own schedule.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"

@@ -406,6 +406,12 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install pip-audit
+        # Advisory: if the tool cannot be installed, the audit is skipped and
+        # this job must not turn red for it. `render.yaml` deploys with
+        # `autoDeployTrigger: checksPass`, so a red check no longer just shows
+        # up on the pull request — it stalls the deploy too, and an install
+        # flake would hold production back over an advisory report.
+        continue-on-error: true
       - name: Audit dependencies (warn only)
         run: pip-audit -r backend/requirements.txt --output json > audit.json || true
       - name: Upload audit report

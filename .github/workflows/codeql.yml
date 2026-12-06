@@ -1,0 +1,69 @@
+# Static analysis of the code this app actually ships: the FastAPI backend and
+# the plain-JS frontend. There is no TypeScript build and no compiled language
+# here, so nothing needs building first.
+#
+# Free on a public repository. Findings go to Security -> Code scanning, where
+# each one names a file and a line. The `code_scanning` rule in the
+# `Protection` ruleset only has something to act on once this workflow exists,
+# so expect it to start applying: an open alert above a severity threshold on
+# the default branch can then block a merge.
+#
+# Pull requests are analysed as they are opened, so a finding is caught before
+# the merge rather than after. The schedule re-runs the same queries against
+# unchanged code because CodeQL's query packs improve over time.
+#
+# `render.yaml` deploys with `autoDeployTrigger: checksPass`, which counts this
+# workflow's checks like any other: a CodeQL failure stops the deploy as well
+# as the merge. That is intended — the same code is being shipped.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Mondays, 03:17 UTC. Off the hour on purpose: the top of the hour is the
+    # busiest slot in the runner queue.
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+  # Uploading the SARIF report. Without this the analysis runs and its result
+  # is thrown away.
+  security-events: write
+  # Only needed on a private repository, stated so the workflow keeps working
+  # if this one is ever made private.
+  actions: read
+
+# A newer push on the same branch makes the older run's answer irrelevant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # One language failing must not hide the other's result.
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          # `app.min.js` is a byte-identical copy of `app.js` — there is no
+          # minifier, and tests/unit/test_repo_invariants.py keeps the pair
+          # equal. Analysing both would report every finding in it twice.
+          config: |
+            paths-ignore:
+              - frontend/static/js/app.min.js
+
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"

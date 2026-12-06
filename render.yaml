@@ -5,6 +5,26 @@ services:
     env: docker
     dockerfilePath: ./Dockerfile
     plan: free
+    # Deploy a commit only after its checks pass.
+    #
+    # `build_apps.yml` already runs the full gate on every push to `main`, so a
+    # merge is tested before Render ever looks at it. The default, `commit`,
+    # ignores that: it deploys whatever lands, so a merge whose tests then fail
+    # is served from production anyway. `checksPass` makes the pipeline the
+    # thing that decides, not the push.
+    #
+    # It gates on *every* check on the commit, not only `Test Gate`: Render
+    # counts a check as passed if its conclusion is `success`, `neutral` or
+    # `skipped`, and refuses to deploy a commit with no checks at all. That is
+    # the right direction for our two by-design skips (`PR Notify (CI result)`,
+    # CodeRabbit on a push to `main`), but it means an advisory job that turns
+    # red now silently stalls a deploy. `security-scan` is built never to fail
+    # on what it finds; any future advisory job has to be too.
+    #
+    # Only a Blueprint-managed service reads this. For a service created by
+    # hand, set Settings -> Build & Deploy -> Auto-Deploy to
+    # "After CI Checks Pass" in the Render Dashboard instead.
+    autoDeployTrigger: checksPass
     envVars:
       - key: PORT
         value: 80
