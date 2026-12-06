@@ -63,17 +63,20 @@ jobs:
             exit 0
           fi
 
+          # Emoji are ordinary UTF-8 text, so `parse_mode` still stays off.
+          # That keeps the guarantee that matters here: a title containing
+          # _ * [ ] or < arrives exactly as written, and no title can ever
+          # become markup. One emoji per line, no ASCII art - a box drawn with
+          # characters reflows differently on every client width.
           text=$(printf '%s\n' \
-            "Pull request awaiting your review" \
+            "🔔  Pull request needs your review" \
             "" \
-            "#${PR_NUMBER} ${PR_TITLE}" \
-            "by ${PR_AUTHOR} -> ${PR_BASE}" \
-            "+${PR_ADDITIONS} / -${PR_DELETIONS} in ${PR_FILES} file(s)" \
+            "#${PR_NUMBER}  ${PR_TITLE}" \
+            "👤  ${PR_AUTHOR} → ${PR_BASE}" \
+            "📊  +${PR_ADDITIONS} / -${PR_DELETIONS}  ·  ${PR_FILES} file(s)" \
             "" \
-            "${PR_URL}")
+            "🔗  ${PR_URL}")
 
-          # No parse_mode: a title containing _ or * would break Markdown and
-          # silently drop the message. Plain text always arrives.
           #
           # Delivery failure is a warning, never an error. `--fail-with-body`
           # exits nonzero on a 4xx/5xx, and `set -e` would turn that into a red
@@ -139,15 +142,19 @@ jobs:
 
           for pr in ${prs}; do
             if [ "${CONCLUSION}" = "success" ]; then
-              lead="CI green on #${pr} - ready for your approval"
+              lead="✅  CI green on #${pr}"
+              hint="Ready for your approval."
             else
-              lead="CI red on #${pr} - the run needs a look"
+              lead="❌  CI red on #${pr}"
+              hint="The run needs a look before merging."
             fi
 
             text=$(printf '%s\n' \
               "${lead}" \
               "" \
-              "https://github.com/${GITHUB_REPOSITORY}/pull/${pr}")
+              "${hint}" \
+              "" \
+              "🔗  https://github.com/${GITHUB_REPOSITORY}/pull/${pr}")
 
             if curl --fail-with-body --silent --show-error \
               --retry 3 --retry-delay 2 --retry-connrefused \
