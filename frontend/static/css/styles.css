@@ -951,6 +951,45 @@ html {
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
+/* The hero call to action.
+   One component, three behaviours: full width and stacked on a phone, side by
+   side from `sm` up. The layout belongs here rather than in a pile of
+   utilities because Bootstrap ships no responsive `w-*` classes, so the
+   markup could not express "content width above 576px" at all.
+
+   Left aligned, not centred. Centring the pair inside the hero column put it
+   roughly a third of the way in, leaving a gutter under the heading that lined
+   up with nothing — most obvious on a desktop, where the column is 660px and
+   the pair is under 420px.
+
+   `white-space: nowrap` keeps a caption on one line; `flex-wrap` drops a
+   button onto its own line before either one gets squeezed, so the two never
+   end up different heights. `min-width` stops the shorter label from reading
+   as a stub beside the longer one. */
+.hero-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.hero-cta .btn {
+  padding: 1rem 1.5rem;
+  white-space: nowrap;
+}
+
+@media (min-width: 576px) {
+  .hero-cta {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  .hero-cta .btn {
+    width: auto;
+    min-width: 10rem;
+  }
+}
+
 /* Session Timer Style */
 .session-timer-badge {
   position: fixed;

@@ -182,27 +182,30 @@ CTA_EDGES_JS = """() => {
   const row = primary.parentElement.getBoundingClientRect();
   const a = primary.getBoundingClientRect();
   const b = secondary.getBoundingClientRect();
-  const centre = (r) => r.left + r.width / 2;
   return {
     stacked: Math.abs(a.top - b.top) > 1,
     left: a.left - row.left,
+    secondLeft: b.left - row.left,
     right: row.right - b.right,
-    primaryOff: centre(a) - centre(row),
-    secondaryOff: centre(b) - centre(row),
   };
 }"""
 
 @pytest.mark.parametrize("width,height", CTA_WIDTHS)
 def test_hero_ctas_never_break_a_caption(browser, width, height):
-    """The CTA pair stays symmetric however the window is squeezed.
+    """The CTA pair keeps one-line captions and lines up with the copy.
 
     Reported from a narrowed desktop window: "Learn More About ICP" wrapped to
     two lines, and because the row let both buttons shrink, "Get Started"
     wrapped with it — two 94px buttons with broken captions where 64px would
-    do. The pair is now `text-nowrap` + `flex-sm-wrap`: a caption never breaks,
-    and a row that cannot hold both buttons moves one onto its own line rather
-    than compressing the text. `justify-content-sm-center` keeps the pair, or
-    the single stacked button, centred in the column.
+    do. `white-space: nowrap` plus `flex-wrap` fixed that: a caption never
+    breaks, and a row that cannot hold both buttons moves one onto its own
+    line instead of compressing the text.
+
+    Reported again from a desktop, about the space it left behind: the pair was
+    centred inside the hero column while the heading and paragraph above it are
+    left aligned, so the buttons started roughly a third of the way in, under a
+    gutter that lined up with nothing. They now start on the same edge as the
+    text, and stay there at every width (`.hero-cta` in styles.css).
     """
     context = browser.new_context(viewport={"width": width, "height": height})
     try:
@@ -236,21 +239,25 @@ def test_hero_ctas_never_break_a_caption(browser, width, height):
         )
 
         edges = page.evaluate(CTA_EDGES_JS)
+        # First edge, not centre: the pair belongs to the copy block above it.
+        assert abs(edges["left"]) <= 2, (
+            f"the CTA pair does not start on the column's text edge at "
+            f"{width}x{height}: {edges['left']:.1f}px in from the row's left edge"
+        )
         if edges["stacked"]:
-            # Two buttons on two lines are centred against the row, not against
-            # each other: comparing the outer gaps would compare a left edge on
-            # one line with a right edge on another, and their difference is
-            # half the width gap between the captions. That would fail a layout
-            # that is correct. Compare each centre to the row's centre instead.
-            for edge in ("primaryOff", "secondaryOff"):
-                assert abs(edges[edge]) <= 2, (
-                    f"stacked CTA is off-centre at {width}x{height}: "
-                    f"{edge} sits {edges[edge]:.1f}px from the row centre"
-                )
+            # Stacked buttons are full width, so the second one starts where the
+            # first one does. Comparing the outer gaps instead would compare a
+            # left edge on one line with a right edge on another.
+            assert abs(edges["secondLeft"]) <= 2, (
+                f"the stacked CTAs do not share a left edge at {width}x{height}: "
+                f"{edges['secondLeft']:.1f}px apart"
+            )
         else:
-            assert abs(edges["left"] - edges["right"]) <= 2, (
-                f"the CTA pair sits off-centre at {width}x{height}: "
-                f"{edges['left']:.1f}px left, {edges['right']:.1f}px right"
+            # Side by side, the second button follows the first rather than
+            # drifting to the far edge of the column.
+            assert edges["secondLeft"] > edges["left"], (
+                f"the CTAs overlap at {width}x{height}: "
+                f"second starts at {edges['secondLeft']:.1f}px, first at {edges['left']:.1f}px"
             )
     finally:
         context.close()
