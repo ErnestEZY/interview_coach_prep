@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload Test Results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backend-test-results
           path: test-results/
@@ -272,7 +272,7 @@ jobs:
       - name: Backend log (on failure)
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/backend.log" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: playwright-results-chromium
@@ -355,7 +355,7 @@ jobs:
       - name: Server log (on failure or skip)
         if: always()
         run: cat tests/system/.server.log || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: system-test-results
@@ -416,7 +416,7 @@ jobs:
         run: pip-audit -r backend/requirements.txt --output json > audit.json || true
       - name: Upload audit report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dependency-audit
           path: audit.json
